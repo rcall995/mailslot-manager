@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>MailSlot Manager</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22><circle cx=%228%22 cy=%228%22 r=%226%22 fill=%22%23333%22/></svg>">
+  <style>
+    /* Core card */
+    .card{border-width:2px;border-radius:.75rem;padding:.85rem;text-align:center;font-weight:600;position:relative;display:flex;align-items:center;justify-content:center;user-select:none;animation:fadeIn .25s ease-in-out;outline-offset:2px;z-index:1;transition:transform .15s ease,box-shadow .15s ease,outline .15s ease}
+    .card:hover{filter:brightness(.98)}
+    .spot-label{position:absolute;top:6px;left:8px;font-size:.7rem;font-weight:700;opacity:.65}
+    /* make badge background light and text high-contrast for readability */
+    .status-badge{position:absolute;bottom:6px;right:8px;font-size:.7rem;padding:6px 10px;border-radius:9999px;background:rgba(255,255,255,.96);border:1px solid rgba(0,0,0,.06);color:#0f172a;font-weight:700;box-shadow:0 2px 6px rgba(0,0,0,.08)}
+    .selected-pill{position:absolute;top:6px;right:8px;font-size:.65rem;padding:4px 8px;border-radius:9999px;background:rgba(59,130,246,.95);color:white;font-weight:700;box-shadow:0 6px 14px rgba(59,130,246,.12)}
+    .selected{outline:4px solid rgba(59,130,246,.95);box-shadow:0 18px 40px rgba(2,6,23,.25);transform:scale(1.01)}
+    .banner{font-weight:800}
+    /* Grid proportions tuned to postcard-like proportions */
+    .grid-front,.grid-back{
+      display:grid;
+      grid-template-columns:repeat(4,1fr);
+      /* top row (4 spots) / middle bar / bottom row (4 spots) */
+      grid-template-rows:40fr 14fr 40fr;
+      gap:.5rem;
+      width:100%;
+      box-sizing:border-box;
+      aspect-ratio:12/9;
+    }
+    .col-span-2{grid-column:span 2 / span 2}
+    .col-span-4{grid-column:span 4 / span 4}
+    @keyframes fadeIn{from{opacity:0;transform:scale(.985)}to{opacity:1;transform:scale(1)}}
+    @media (max-width:900px){.grid-front,.grid-back{grid-template-columns:repeat(2,1fr);aspect-ratio:unset}}
+    @media (max-width:600px){.grid-front,.grid-back{grid-template-columns:1fr;aspect-ratio:unset}.card{min-height:110px}}
+    /* Modal */
+    .modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;z-index:9999}
+    .modal{width:100%;max-width:560px;background:#fff;border-radius:.75rem;border:1px solid #e5e7eb;box-shadow:0 20px 40px rgba(0,0,0,.18);padding:1rem}
+    .modal.show{display:flex!important}
+    /* Inline edit toolbar (appears under the side title) */
+    .edit-toolbar{display:flex;justify-content:flex-end;margin-bottom:.5rem}
+    .edit-toolbar .btn-inline{padding:.5rem .9rem;border-radius:.5rem;background:#2563eb;color:white;border:none;box-shadow:0 8px 18px rgba(37,99,235,.18);font-weight:700}
+    .edit-toolbar.hidden{display:none}
+    /* Toast */
+    .toast{position:fixed;bottom:22px;right:22px;z-index:50;padding:.6rem .9rem;border-radius:.6rem;color:#fff;box-shadow:0 10px 20px rgba(0,0,0,.2)}
+    .toast-ok{background:#059669}.toast-warn{background:#b45309}
+    @media print{#legendArea,.toast{display:none!important}}
+    /* Legend: flexible - single row if it fits, otherwise wrap balanced */
+    #legendGrid{
+      display:flex;
+      gap:.6rem;
+      align-items:center;
+      justify-content:flex-start;
+      flex-wrap:wrap; /* JS toggles nowrap when content fits */
+      padding-top:.25rem;
+      max-width:48rem; /* keeps legend visually constrained so it fits near header */
+    }
+    .legend-item{display:flex;align-items:center;gap:.5rem;padding:.2rem .35rem;border-radius:.4rem;background:transparent}
+    .legend-dot{width:10px;height:10px;border-radius:9999px;display:inline-block;flex:0 0 auto}
+    /* Postcard container (background color is set via JS & persisted in localStorage) */
+    .postcard {
+      background: #000000; /* default black, will be overridden by JS if user changes */
+      border: 1px solid #e5e7eb;
+      border-radius: 0; /* square corners as requested */
+      padding: .75rem;
+      box-shadow: 0 6px 18px rgba(0,0,0,.06);
+      transition: background-color .15s ease, border-color .15s ease;
+    }
+    .postcard .card { border-radius: .5rem; } /* keep slight rounding for internal cards */
+    /* Placeholder visuals for pre-campaign state */
+    .placeholder { opacity: .45; font-style: italic; color: #6b7280; } /* subdued text */
+    /* small control styles in header */
+    .header-controls { display:flex; gap:.5rem; align-items:center; }
+    .color-preview { width:18px; height:18px; border-radius:4px; border:1px solid #e5e7eb; display:inline-block; vertical-align:middle }
+    .color-label { font-size:0.85rem; color:#374151; margin-right:4px }
+    /* ==== BANNER TEXT: increase font-size 2x and force single-line fit ====
+       Implementation notes:
+       - We use a .banner-text inner element for the banner so we can control font sizing
+       - Set font-size to a maximum of 2x the approximate original size while allowing it to scale down
+         on narrow screens so it always fits on one line (white-space:nowrap + text-overflow).
+       - The clamp() formula below ensures the size will not exceed ~2rem (approx 2x typical base),
+         and will shrink if the available width is too small.
+    */
+    .banner-text {
+      display: inline-block;
+      font-weight: 800;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      /* clamp(min, preferred, max) - tuned to be visually ~2x the previous size on desktop */
+      font-size: clamp(1.2rem, 1.6vw + 1rem, 2rem);
+      line-height: 1;
+    }
+    /* Sort modal styles */
+    .sort-row{display:flex;align-items:center;justify-content:space-between;padding:8px;border-radius:6px;margin-bottom:6px;background:#fff;border:1px solid #eef2f7}
+    .sort-controls button{padding:6px 8px;border-radius:6px;background:#f8fafc;border:1px solid #e6eef4;cursor:pointer}
+  </style>
+</head>
+<body class="bg-gray-300 min-h-screen font-sans">
+  <!-- Hidden save form -->
+  <iframe name="saveFrame" style="display:none"></iframe>
+  <form id="saveForm" target="saveFrame" style="display:none" method="POST" enctype="multipart/form-data">
+    <input type="hidden" name="payload" id="payloadField" />
+  </form>
+  <!-- HEADER -->
+  <header class="bg-white shadow px-4 py-3 flex justify-between items-center sticky top-0 z-30">
+    <h1 class="text-2xl font-bold">MailSlot Manager</h1>
+    <div class="flex items-center gap-3">
+      <!-- LEGEND (flexible single-row if it fits) -->
+      <div id="legendArea" class="bg-white shadow px-3 py-2 rounded-md text-xs hidden">
+        <strong>Status Colors:</strong>
+        <div id="legendGrid" class="mt-1"></div>
+      </div>
+      <!-- COMMIT BUTTON (renamed) -->
+      <button id="btnSave"
+        class="text-sm px-3 py-1.5 rounded-md bg-green-600 text-white hover:bg-green-700 opacity-50 cursor-not-allowed"
+        disabled>
+        ✅ Commit to Database
+      </button>
+    </div>
+  </header>
+  <!-- MAIN CONTENT -->
+  <main class="max-w-6xl mx-auto mt-6 px-3 pb-20">
+    <!-- CAMPAIGN SELECT -->
+    <div class="mb-4 flex items-center gap-4">
+      <div class="flex-1">
+        <label class="font-semibold block mb-1 text-gray-800">Select Campaign:</label>
+        <select id="campaignSelect" class="border rounded-md p-2 w-full max-w-sm bg-white"></select>
+      </div>
+      <div class="flex gap-2">
+        <button id="btnAdjustPostcard" class="text-sm px-3 py-1.5 bg-gray-200 hover:bg-gray-300 rounded-md">Adjust Postcard Colors</button>
+        <button id="btnSortOpen" class="text-sm px-3 py-1.5 bg-gray-200 hover:bg-gray-300 rounded-md">Sort Statuses</button>
+      </div>
+    </div>
+    <!-- FRONT SIDE -->
+    <div class="side-wrap mb-12" id="frontWrap">
+      <h2 class="font-semibold mb-2 text-lg text-gray-900">Front Side</h2>
+      <div id="frontToolbar" class="edit-toolbar hidden"></div>
+      <div class="postcard" id="frontPostcard">
+        <div id="frontGrid" class="grid-front"></div>
+      </div>
+    </div>
+    <!-- BACK SIDE -->
+    <div class="side-wrap mb-16" id="backWrap">
+      <h2 class="font-semibold mb-2 text-lg text-gray-900">Back Side</h2>
+      <div id="backToolbar" class="edit-toolbar hidden"></div>
+      <div class="postcard" id="backPostcard">
+        <div id="backGrid" class="grid-back"></div>
+      </div>
+    </div>
+  </main>
+  <!-- EDIT MODAL -->
+  <div id="editModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-hidden="true">
+    <div class="modal" id="editDialog" aria-labelledby="modalTitle">
+      <h3 id="modalTitle" class="text-lg font-bold mb-3">Edit Selected Spots</h3>
+      <div class="mb-4">
+        <label class="text-sm font-medium text-gray-700">Enter Business Name</label>
+        <input id="editName" class="border rounded-md w-full p-2 mt-1" placeholder="Example: Adam's Pizza" />
+      </div>
+      <div class="mb-4">
+        <label class="text-sm font-medium text-gray-700">Status</label>
+        <select id="editStatus" class="border rounded-md w-full p-2 mt-1 bg-white">
+          <option value="AVAIL">Available</option>
+          <option value="INVOICE">Invoice Sent</option>
+          <option value="DEPOSIT">Deposit Paid</option>
+          <option value="PROOF">Proof In Progress</option>
+          <option value="APPROVED">Ad Approved</option>
+          <option value="PAID">Paid In Full</option>
+          <option value="RESERVED">Reserved</option>
+        </select>
+      </div>
+      <div class="flex justify-end gap-2">
+        <button id="btnCancelEdit" class="px-3 py-1.5 border rounded-md bg-gray-100 hover:bg-gray-200">Cancel</button>
+        <button id="btnApplyEdit" class="px-3 py-1.5 bg-blue-600 text-white rounded-md hover:bg-blue-700">Apply</button>
+      </div>
+    </div>
+  </div>
+  <!-- Postcard Colors modal -->
+  <div id="postcardModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-hidden="true">
+    <div class="modal" id="postcardDialog">
+      <h3>Adjust Postcard Colors</h3>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px">
+        <div>
+          <label style="display:block;font-weight:700;margin-bottom:6px">Postcard Background</label>
+          <input id="pickerPostcard" type="color" value="#000000" />
+        </div>
+        <div>
+          <label style="display:block;font-weight:700;margin-bottom:6px">Banner (front) Background</label>
+          <input id="pickerBanner" type="color" value="#fed7aa" />
+        </div>
+      </div>
+      <div style="margin-bottom:12px">
+        <div style="font-size:.9rem;color:#374151;margin-bottom:6px">Preview</div>
+        <div style="display:flex;gap:12px;align-items:center">
+          <div id="previewPostcard" style="width:160px;height:100px;border-radius:8px;border:1px solid #e5e7eb;display:flex;align-items:center;justify-content:center;background:#000">
+            <div id="previewBanner" style="background:#fed7aa;padding:6px 8px;border-radius:6px"><span style="font-weight:800;color:#0f172a">BANNER</span></div>
+          </div>
+          <div style="font-size:.9rem;color:#6b7280">Postcard bg controls the simulated postcard container. Banner bg changes the front postcard banner visually and will be saved on Commit.</div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button id="btnCancelPostcard" class="px-3 py-1.5 border rounded-md bg-gray-100 hover:bg-gray-200">Cancel</button>
+        <button id="btnApplyPostcard" class="px-3 py-1.5 bg-green-600 text-white rounded-md hover:bg-green-700">Apply & Close</button>
+      </div>
+    </div>
+  </div>
+  <!-- Sort modal -->
+  <div id="sortModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-hidden="true">
+    <div class="modal" id="sortDialog">
+      <h3>Sort Statuses</h3>
+      <div style="display:flex;gap:12px;align-items:flex-start;margin-bottom:12px">
+        <div style="flex:1">
+          <div id="sortListContainer" style="background:#fafafa;border:1px solid #e6eef4;border-radius:8px;padding:8px;min-height:200px"></div>
+        </div>
+        <div style="width:240px">
+          <div style="font-size:.9rem;color:#374151;margin-bottom:8px">Preview (left → right)</div>
+          <div id="sortPreview" style="height:48px;border-radius:6px;border:1px solid #e6eef4"></div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button id="btnCancelSort" class="px-3 py-1.5 border rounded-md bg-gray-100 hover:bg-gray-200">Cancel</button>
+        <button id="btnApplySort" class="px-3 py-1.5 bg-blue-600 text-white rounded-md hover:bg-blue-700">Save Order</button>
+      </div>
+    </div>
+  </div>
+  <!-- TOAST -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+  <script>
+    /* ========= CONFIG ========= */
+    const GAS_URL = "https://script.google.com/macros/s/AKfycbzL7Rh8YuKzlt2fs5idmj1ukza2a81Kl6JbA2hmsFxDCKcu0t7oe1LU509pfO5H_xkaSg/exec";
+    const ACTIVE_USER = "lastcall.me@hotmail.com"; // test user
+    // Canonical statuses (these are the canonical keys used for color mapping).
+    // Colors are ALWAYS tied to these status strings (not to legend order).
+    const CANONICAL_STATUSES = [
+      "Available",
+      "Reserved",
+      "Invoice Sent",
+      "Deposit Paid",
+      "Proof In Progress",
+      "Ad Approved",
+      "Paid in Full"
+    ];
+    // Fixed status order (legend only; cards never move color because color is keyed).
+    let sortOrder = [...CANONICAL_STATUSES];
+    // Color gradient + improved contrast (text colors adjusted for better legibility)
+    // NOTE: these mappings are keyed by the canonical status strings above and never change.
+    const STATUS_STYLE = {
+      "Available": "bg-yellow-100 border-yellow-300 text-gray-900",
+      "Reserved": "bg-orange-100 border-orange-300 text-gray-900",
+      "Invoice Sent": "bg-orange-200 border-orange-500 text-gray-900",
+      "Deposit Paid": "bg-orange-300 border-orange-600 text-gray-900",
+      "Proof In Progress": "bg-blue-200 border-blue-400 text-blue-900",
+      "Ad Approved": "bg-blue-600 border-blue-700 text-white",
+      "Paid in Full": "bg-green-600 border-green-700 text-white"
+    };
+    const STATUS_PILL = {
+      "Available":"bg-yellow-300",
+      "Reserved":"bg-orange-300",
+      "Invoice Sent":"bg-orange-400",
+      "Deposit Paid":"bg-orange-500",
+      "Proof In Progress":"bg-blue-400",
+      "Ad Approved":"bg-blue-700",
+      "Paid in Full":"bg-green-700"
+    };
+    const STATUS_HEX = {
+      "Available": "#fef3c7",
+      "Reserved": "#fff7ed",
+      "Invoice Sent": "#fed7aa",
+      "Deposit Paid": "#fdba74",
+      "Proof In Progress": "#dbeafe",
+      "Ad Approved": "#2563eb",
+      "Paid in Full": "#16a34a"
+    };
+    // Pairs allowed to merge
+    const PAIRS = [[1,2],[3,4],[5,6],[7,8],[9,10],[11,12],[13,14],[15,16],[17,18]];
+    const keyPair = (a,b)=>[Math.min(a,b),Math.max(a,b)].join("-");
+    const isValidPair=(a,b)=>PAIRS.some(([x,y])=>x===Math.min(a,b)&&y===Math.max(a,b));
+    const mateOf = n => { for (const [a,b] of PAIRS) { if (a===n) return b; if (b===n) return a; } return null; };
+    // Page state
+    const state = {
+      mailers: [],
+      current: null, // chosen campaign row
+      availability: {}, // Spot_#: { name, status }
+      initial: {}, // for diff on save
+      merged: new Set(), // set of "a-b"
+      selected: new Set(), // selected spot numbers
+      dirty: false,
+      lastSide: "front" // 'front' or 'back' for toolbar placement
+    };
+    const stagedColors = {
+      Postcard_BG: "",
+      Banner_BG: ""
+    };
+    let lastFocusedElementBeforeModal = null;
+    /* ========= UTILITIES ========= */
+    const $ = sel => document.querySelector(sel);
+    const esc = s => String(s ?? "").replace(/[&<>\
+]/g, "");
+    
+  </script>
+</body>
+</html>
